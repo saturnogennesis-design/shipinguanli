@@ -1,3 +1,13 @@
+# 主机 V3.36.1：素材中心下载修复（测试版）
+
+云端交付文件为 `OrbitVideoSetup-v3.36.1.zip`。源码提交为 `4920764e857172f6e1c87e7a9596273c26a3e1e8`。SHA-256 为 `b5d802c7687e0b4f6f5a9dfc58a73822b985d906ba2bb008bcde397999564035`。
+
+备份主机数据库和媒体，完整解压后在 Windows 主机运行 `Update.cmd` 一次，保留原有数据。已使用 Windows／Mac 员工端 1.4.0 的电脑只需在主机更新后刷新或重新打开客户端。保留员工端的 `data` 及未同步文件。
+
+已用临时主机和合成素材验证单文件预览及下载限制、整套 ZIP、两套批量 ZIP、跨项目拒绝、一次性票据及员工端 1.4.0 转发。未运行 Windows／Mac 实机更新。详见[需求清单](../待修改需求清单.md)。
+
+---
+
 # 主机V3.36.0 + 员工端1.4.0：审核修改与同步集中处理（测试版）
 
 [Windows主机更新包](OrbitVideoSetup-v3.36.0.zip) · [Windows员工端](OrbitEmployee-v1.4.0.zip) · [Mac Apple芯片员工端](OrbitEmployee-Mac-arm64-v1.4.0.zip) · [Mac Intel员工端](OrbitEmployee-Mac-x64-v1.4.0.zip)
