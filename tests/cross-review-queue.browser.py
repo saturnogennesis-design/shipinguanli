@@ -26,6 +26,22 @@ with sync_playwright() as p:
  for id in mothers:page.locator('tr[data-record-id="'+str(id)+'"]').get_by_role('checkbox').check()
  page.get_by_role('button',name='审核所选（2）',exact=True).click();page.get_by_role('dialog',name='操作确认',exact=True).get_by_role('button',name='确认继续',exact=True).click();q=page.get_by_role('dialog',name='批量审核',exact=True);expect(q).to_be_visible();expect(q.get_by_role('button',name='上一个',exact=True)).to_be_disabled();expect(q.get_by_role('button',name='下一个',exact=True)).to_be_enabled();expect(q.locator('.cross-review-previews button')).to_have_count(2);checks+=4
  first=int(q.locator('.review-queue-subject h3').inner_text().endswith('甲'));order=list(reversed(mothers));assert q.locator('.review-queue-subject h3').inner_text().endswith('乙');checks+=1
+ note=q.get_by_role('textbox',name='备注',exact=True)
+ note.fill('只属于母版乙的审核备注')
+ q.get_by_role('button',name='下一个',exact=True).click()
+ confirm=page.get_by_role('dialog',name='请确认操作',exact=True)
+ confirm.get_by_role('button',name='取消',exact=True).click()
+ expect(note).to_have_value('只属于母版乙的审核备注')
+ q.get_by_role('button',name='审核通过',exact=True).click()
+ expect(q.get_by_role('alert')).to_contain_text('请先保存当前备注')
+ q.get_by_role('button',name='保存备注',exact=True).click()
+ expect(q).to_contain_text('备注已保存')
+ assert detail(order[0])['row']['status']=='pending'
+ assert [n['body'] for n in detail(order[0])['notes']]==['只属于母版乙的审核备注']
+ assert detail(order[1])['notes']==[]
+ denied=api.patch(base+'/api/cross-records/'+str(order[1]),data={'action':'review_note','revision':detail(order[1])['row']['revision'],'note':'未授权备注'})
+ assert denied.status==403,denied.text()
+ checks+=6
  q.get_by_role('button',name='审核通过',exact=True).click();expect(q).to_contain_text('本条已审核通过');expect(q.get_by_role('button',name='审核通过',exact=True)).to_be_disabled();assert detail(order[0])['row']['status']=='approved';checks+=3
  q.get_by_role('button',name='下一个',exact=True).click();expect(q.locator('.review-queue-subject h3')).to_contain_text('甲');expect(q.get_by_role('button',name='下一个',exact=True)).to_be_disabled();q.get_by_role('button',name='退回修改',exact=True).click();expect(q.get_by_role('alert')).to_contain_text('请填写');expect(q.get_by_role('textbox',name='退回原因')).to_be_focused();checks+=4
  q.get_by_role('textbox',name='退回原因').fill('第二张图片需要修改');q.get_by_role('button',name='上一个',exact=True).click();confirm=page.get_by_role('dialog',name='请确认操作',exact=True);expect(confirm).to_be_visible();confirm.get_by_role('button',name='取消',exact=True).click();expect(q.get_by_role('textbox',name='退回原因')).to_have_value('第二张图片需要修改');checks+=2
