@@ -1,4 +1,4 @@
-import test from 'node:test';import assert from 'node:assert/strict';import {mkdtempSync,rmSync} from 'node:fs';import {tmpdir} from 'node:os';import {join} from 'node:path';import {registerHooks} from 'node:module';import {pathToFileURL} from 'node:url';
+import test from 'node:test';import assert from 'node:assert/strict';import {mkdtempSync,readFileSync,rmSync} from 'node:fs';import {tmpdir} from 'node:os';import {join} from 'node:path';import {registerHooks} from 'node:module';import {pathToFileURL} from 'node:url';
 const root=mkdtempSync(join(tmpdir(),'orbit-scoped-unit-'));process.env.ORBIT_DB_PATH=join(root,'db.sqlite');process.env.ORBIT_MEDIA_DIR=join(root,'media');
 registerHooks({resolve(s,c,next){try{return next(s,c);}catch(e){if(s.startsWith('@/')){for(const suffix of ['.ts','/index.ts'])try{return next(pathToFileURL(join(process.cwd(),s.slice(2)+suffix)).href,c);}catch{}}if(s.startsWith('.')&&!/\.[a-z]+$/.test(s))return next(s+'.ts',c);throw e;}}});
 const {getLocalDatabase}=await import('../db/index.ts'),db=getLocalDatabase();const {crossRow,changeCross,recordVisible}=await import('../lib/cross-workflow.ts');const {setPublication,publication}=await import('../lib/cross-publication.ts');const {crossWork}=await import('../lib/cross-work.ts');const {projectPermissionKeys}=await import('../lib/project-permission-catalog.ts');const {assignCross}=await import('../lib/cross-assignment.ts');
@@ -11,6 +11,35 @@ function row(f,kind='clue',parent=null,main=null,status='approved'){return Numbe
 function tasks(f){syncCrossTasks(db,f.project);return db.prepare('SELECT * FROM cross_tasks WHERE project_id=? ORDER BY id').all(f.project);}
 function start(f,t,actor=f.owner){return startCrossTask(db,{id:t.id,project:f.project,actor,revision:t.revision,allowed:true,canAssign:false});}
 function childTask(f,id,key='child',extra={}){return createChildTasks(db,{project:f.project,actor:f.owner,ids:[id],type:'video',assignee:f.other,priority:2,requestKey:key,allowed:true,...extra});}
+test('毛线工艺品迁移只启用唯一目标，保留已有资料与月光峡谷配置',()=>{
+ const target=setup(false),reference=setup(),other=setup(false),short=setup(false),duplicate=setup(false);
+ const rename=db.prepare('UPDATE short_video_accounts SET name=? WHERE id=?');
+ rename.run('毛线工艺品',target.project);
+ rename.run('月光峡谷',reference.project);
+ rename.run('毛线工艺品',duplicate.project);
+ db.prepare("UPDATE short_video_accounts SET name='毛线工艺品',project_type='short_video' WHERE id=?").run(short.project);
+ const clue=row(target),refClue=row(reference),refTasks=tasks(reference);
+ const before=crossRow(db,clue,target.project);
+ const migration=readFileSync(new URL('../drizzle/0054_yarn_craft_task_workspace.sql',import.meta.url),'utf8');
+ db.exec(migration);
+ assert.equal(taskWorkspaceEnabled(db,target.project),false);
+ assert.equal(taskWorkspaceEnabled(db,duplicate.project),false);
+ rename.run('另一跨境项目',duplicate.project);
+ db.exec(migration);
+ db.exec(migration);
+ assert.equal(taskWorkspaceEnabled(db,target.project),true);
+ assert.equal(taskWorkspaceEnabled(db,short.project),false);
+ assert.equal(taskWorkspaceEnabled(db,other.project),false);
+ assert.deepEqual(crossRow(db,clue,target.project),before);
+ assert.deepEqual(tasks(reference),refTasks);
+ const [created]=tasks(target);
+ assert.equal(created.stage,'mother');
+ assert.equal(created.source_id,clue);
+ assert.equal(created.assignee_id,target.owner);
+ assert.notEqual(created.source_id,refClue);
+ assert.deepEqual(tasks(target),[created]);
+});
+
 test('未启用的其他跨境项目不产生任务、不限制原有多产品流程',()=>{const f=setup(false),mother=row(f,'mother');row(f,'package',mother);row(f,'package',mother);assert.equal(taskWorkspaceEnabled(db,f.project),false);assert.equal(tasks(f).length,0);assert.throws(()=>childTask(f,mother),/未启用/);});
 test('自动母版任务按线索去重，不先创建空母版；公开未分配保留空负责人',()=>{const f=setup(),id=row(f);const a=tasks(f);assert.equal(a.length,1);assert.equal(a[0].stage,'mother');assert.equal(a[0].result_id,null);assert.equal(a[0].assignee_id,f.owner);assert.equal(db.prepare('SELECT count(*) n FROM cross_records WHERE project_id=?').get(f.project).n,1);assert.deepEqual(tasks(f),a);db.prepare('UPDATE cross_records SET assignee_id=NULL,clue_public=1 WHERE id=?').run(id);assert.equal(tasks(f)[0].assignee_id,null);assert.throws(()=>start(f,tasks(f)[0]),/本人|负责人/);});
 test('开始任务幂等、按分配归属检查，提交退回复用同一任务和结果',()=>{const f=setup();row(f);const t=tasks(f)[0];assert.throws(()=>start(f,t,f.other),/本人|权限|无权/);const made=start(f,t);assert.equal(made.parent_id,t.source_id);assert.equal(start(f,t).id,made.id);db.prepare("UPDATE cross_records SET status='pending' WHERE id=?").run(made.id);let next=tasks(f)[0];assert.equal(next.status,'pending');db.prepare("UPDATE cross_records SET status='rejected' WHERE id=?").run(made.id);next=tasks(f)[0];assert.equal(next.id,t.id);assert.equal(next.result_id,made.id);assert.equal(next.status,'rejected');});
