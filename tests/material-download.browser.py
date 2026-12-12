@@ -44,6 +44,8 @@ with sync_playwright() as p, sqlite3.connect(db_path) as db:
     page = ctx.new_page()
     page.set_default_timeout(12000)
     errors = []
+    sync_requests = []
+    page.on("request", lambda request: sync_requests.append(request.url) if any(path in request.url for path in ("/employee-api/", "/api/employee-sync", "/api/admin/sync-control", "/api/offline-uploads", "/api/sync-state")) else None)
     page.on("pageerror", lambda error: errors.append(str(error)))
     page.on("dialog", lambda dialog: dialog.accept())
     page.goto("/")
@@ -87,4 +89,5 @@ with sync_playwright() as p, sqlite3.connect(db_path) as db:
     assert wrong_batch.status == 409, wrong_batch.text()
     assert db.execute("SELECT COUNT(*) FROM material_downloads").fetchone()[0] == 3
     assert not errors, errors
+    assert not sync_requests, sync_requests
     print("PASS: native whole-set download, single-file preview and download policy, two-set batch ZIP, ticket replay, login, project isolation, download records")

@@ -63,3 +63,10 @@ try {
 if (-not $updated) { throw "Update did not complete. The server task has been restarted." }
 & (Join-Path $InstallDir "deploy\windows\check-server.ps1")
 Write-Host "Orbit Video Server update completed. Database and media files were preserved."
+
+Write-Host "Employee browser access (company LAN):"
+Get-NetIPAddress -AddressFamily IPv4 | Where-Object {
+  $_.AddressState -eq "Preferred" -and $_.IPAddress -notlike "127.*" -and $_.IPAddress -notlike "169.254*" -and $_.PrefixOrigin -ne "WellKnown"
+} | Select-Object -ExpandProperty IPAddress -Unique | ForEach-Object {
+  Write-Host "  http://${_}:${Port}/"
+}
