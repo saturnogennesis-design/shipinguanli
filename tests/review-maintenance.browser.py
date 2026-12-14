@@ -22,7 +22,31 @@ with sync_playwright() as p:
  api('/api/admin/sync-control',cookie=s['cookies']['worker'],status=403);api('/api/admin/maintenance',cookie=s['cookies']['worker'],status=403);api('/api/cross-records/'+str(ids[0])+'/review-edit',cookie=s['cookies']['worker'],status=403);checks+=3
  original=detail(ids[0]);original_snapshot=original['versions'][0]['snapshot_json'];original_file=original['files'][1]['id'];page.goto(base,wait_until='networkidle');page.locator('#project-tab-'+str(project)).click();confirm();nav=page.get_by_role('navigation',name='项目二级导航');nav.get_by_role('button',name='母版库',exact=False).click();page.locator('tr[data-record-id="'+str(ids[0])+'"]').get_by_role('button',name='审核',exact=True).click();page.locator('.cross-detail-page').get_by_role('button',name='审核',exact=True).click();q=page.get_by_role('dialog',name='母版审核',exact=True);q.get_by_role('button',name='修改审核资料',exact=True).click();expect(q.get_by_role('textbox',name='审核修改名称',exact=True)).to_be_visible();expect(q.get_by_role('button',name='审核通过',exact=True)).to_be_disabled();q.get_by_role('textbox',name='审核修改名称',exact=True).fill(prefix+'单条已修改');q.locator('.review-edit-files input[type="checkbox"]').nth(1).uncheck();q.get_by_label('审核添加文件',exact=True).set_input_files({'name':'审核新增.png','mimeType':'image/png','buffer':png()});q.get_by_role('button',name='保存修改，继续审核',exact=True).click();expect(q).to_contain_text('请填写修改说明');checks+=4
  q.get_by_role('textbox',name='审核修改说明',exact=True).fill('修正资料名称并替换一张图片');q.get_by_role('button',name='保存修改，继续审核',exact=True).click();confirm();expect(q).to_be_visible();expect(q.get_by_role('button',name='审核通过',exact=True)).to_be_enabled();expect(q.locator('.cross-review-subject')).to_contain_text('V2');saved=detail(ids[0]);assert saved['row']['status']=='pending' and saved['row']['version_number']==2;assert saved['row']['creator_id']==s['worker'] and saved['row']['maker_id']==s['worker'];assert next(v for v in saved['versions'] if v['version_number']==1)['snapshot_json']==original_snapshot;assert len(saved['files'])==2;assert next(f for f in saved['files'] if f['file_name']=='审核新增.png')['uploader_id']==s['admin'];assert db.execute('SELECT active FROM cross_files WHERE id=?',(original_file,)).fetchone()[0]==0;page.screenshot(path=str(out/'single-review-edit-saved.png'));checks+=8
- q.get_by_role('button',name='审核通过',exact=True).click();expect(q).to_have_count(0);assert detail(ids[0])['row']['status']=='approved';page.get_by_role('button',name='返回上一级',exact=True).click();checks+=2
+ q.get_by_role('button',name='退回修改',exact=True).click()
+ reject=page.get_by_role('dialog',name='确认退回修改',exact=True)
+ expect(reject.get_by_role('textbox',name='退回原因')).to_be_focused()
+ expect(q.get_by_role('button',name='审核通过',exact=True)).to_be_disabled()
+ reject.get_by_role('textbox',name='退回原因').fill('取消时不能退回')
+ reject.get_by_role('button',name='取消',exact=True).click()
+ assert detail(ids[0])['row']['status']=='pending'
+ q.get_by_role('button',name='审核通过',exact=True).click();expect(q).to_have_count(0)
+ approved=detail(ids[0]);assert approved['row']['status']=='approved'
+ page.get_by_role('button',name='修改名称',exact=True).click()
+ rename=page.get_by_role('dialog',name='修改名称',exact=True)
+ rename.get_by_role('textbox',name='名称',exact=True).fill(prefix+'母版已改名')
+ rename.get_by_role('button',name='保存名称',exact=True).click()
+ expect(page.locator('.cross-heading-title h2')).to_have_text(prefix+'母版已改名')
+ renamed=detail(ids[0])
+ assert renamed['row']['status']=='approved' and renamed['versions']==approved['versions']
+
+ product=detail(s['main'])
+ denied=ctx.request.patch(base+'/api/cross-records/'+str(s['main']),headers={'cookie':s['cookies']['worker'],'x-orbit-project-id':str(project)},data={'action':'rename','title':'未授权改名','revision':product['row']['revision']})
+ assert denied.status in (403,404),denied.text()
+ api('/api/cross-records/'+str(s['main']),{'action':'rename','title':prefix+'产品已改名','revision':product['row']['revision']},method='PATCH')
+ renamed_product=detail(s['main'])
+ assert renamed_product['row']['title']==prefix+'产品已改名'
+ assert renamed_product['row']['parent_id']==product['row']['parent_id'] and renamed_product['row']['status']==product['row']['status']
+ page.get_by_role('button',name='返回上一级',exact=True).click();checks+=10
  for id in ids[1:]:page.locator('tr[data-record-id="'+str(id)+'"]').get_by_role('checkbox').check()
  page.get_by_role('button',name='审核所选（2）',exact=True).click();confirm();q=page.get_by_role('dialog',name='批量审核',exact=True);q.get_by_role('button',name='修改审核资料',exact=True).click();q.get_by_role('textbox',name='审核修改名称',exact=True).fill(prefix+'批量内修改');q.get_by_role('textbox',name='审核修改说明',exact=True).fill('审核时修正名称');q.get_by_role('button',name='下一个',exact=True).click();confirm_dialog=page.get_by_role('dialog',name='请确认操作',exact=True);expect(confirm_dialog).to_contain_text('尚未保存');confirm_dialog.get_by_role('button',name='取消',exact=True).click();expect(q.get_by_role('textbox',name='审核修改名称',exact=True)).to_have_value(prefix+'批量内修改');q.get_by_role('button',name='保存修改，继续审核',exact=True).click();confirm();expect(q.locator('.review-queue-subject h3')).to_have_text(prefix+'批量内修改');expect(q).to_contain_text('本次已处理 0 条');q.get_by_role('button',name='审核通过',exact=True).click();expect(q).to_contain_text('本条已审核通过');q.get_by_role('button',name='下一个',exact=True).click();q.get_by_role('button',name='退回修改',exact=True).click();reject=page.get_by_role('dialog',name='确认退回修改',exact=True);reject.get_by_role('textbox',name='退回原因',exact=True).fill('请进一步检查样式');reject.get_by_role('button',name='确定退回',exact=True).click();expect(q).to_contain_text('本条已退回修改');q.get_by_role('button',name='退出',exact=True).click();checks+=6
  # Report visible on host, scoped to account/device; command waits for explicit device acknowledgement.

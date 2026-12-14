@@ -12,6 +12,7 @@ import {ProjectPermissions} from "./project-permissions";
 import {ThumbnailImage} from "./thumbnail-image";
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { ContentPreview, uploadContentFile } from "./content-preview";
+import {ReviewRejectDialog} from "./review-reject-dialog";
 import { CommunicationCenter, CenterDialog } from "./communication-center";
 import { MaterialCenterV3 } from "./material-center-v3";
 import { WorkReportCenterV3 } from "./work-report-center-v3";
@@ -2718,6 +2719,7 @@ function ReviewCenter({
   const [sessionId, setSessionId] = useState<number | null>(null);
   const [loading, setLoading] = useState(true);
   const [busy, setBusy] = useState(false);
+  const [rejectOpen, setRejectOpen] = useState(false);
   const [canRecommend, setCanRecommend] = useState(false);
   const [canProcess,setCanProcess]=useState(false);
   const [reviewGroups,setReviewGroups]=useState<Array<{id:number;name:string;code:string;themeColor:string|null}>>([]);
@@ -2958,17 +2960,17 @@ function ReviewCenter({
       queue.find((item) => item.id !== id && !drafts[item.id]);
     if (next) setCurrentId(next.id);
   };
-  const markDecision = async (decision: "通过" | "驳回") => {
-    if (!current || !sessionId || !current.queueItemId) return;
-    const comment = comments[current.id]?.trim() ?? "";
+  const markDecision = async (decision: "通过" | "驳回", rejectionReason?: string) => {
+    if (!current || !sessionId || !current.queueItemId || busy) return false;
+    const comment = (rejectionReason ?? comments[current.id])?.trim() ?? "";
     if (decision === "驳回" && !comment) {
       notify("驳回内容必须填写审核意见");
-      return;
+      return false;
     }
     const recommended = Boolean(recommendCurrent[current.id]);
     if (recommended && !comment) {
       notify("推荐案例必须填写审核评语，用于说明值得学习或需要避免的原因");
-      return;
+      return false;
     }
     setBusy(true);
     try {
@@ -2989,8 +2991,10 @@ function ReviewCenter({
         [current.id]: { decision, comment, recommended },
       });
       advance(current.id);
+      return true;
     } catch (reason) {
       notify(reason instanceof Error ? reason.message : "审核结果暂存失败");
+      return false;
     } finally {
       setBusy(false);
     }
@@ -3219,7 +3223,7 @@ function ReviewCenter({
     <>
       <div className="review-session-header">
         <div>
-          <button disabled={busy} onClick={() => void cancelSession()}>
+          <button disabled={busy || rejectOpen} onClick={() => void cancelSession()}>
             ← 返回列表
           </button>
           <div>
@@ -3263,6 +3267,7 @@ function ReviewCenter({
                   className={
                     current?.id === item.id ? "queue-item active" : "queue-item"
                   }
+                  disabled={busy || rejectOpen}
                   onClick={() => setCurrentId(item.id)}
                 >
                   <span className="queue-order">{index + 1}</span>
@@ -3285,12 +3290,12 @@ function ReviewCenter({
             })}
           </div>
           <div className="queue-actions">
-            <button disabled={busy} onClick={() => void cancelSession()}>
+            <button disabled={busy || rejectOpen} onClick={() => void cancelSession()}>
               取消
             </button>
             <button
               disabled={
-                busy ||
+                busy || rejectOpen ||
                 !queue.length ||
                 approvedCount + rejectedCount !== queue.length
               }
@@ -3322,13 +3327,14 @@ function ReviewCenter({
             footer={
               <div className="review-form session-form">
                 <label>
-                  审核批注
+                  通过批注
                   <textarea
+                    disabled={busy || rejectOpen}
                     value={comments[current.id] ?? ""}
                     onChange={(e) =>
                       setComments({ ...comments, [current.id]: e.target.value })
                     }
-                    placeholder={recommendCurrent[current.id]?uiSettings.reviewRecommendationPlaceholder:uiSettings.reviewRejectPlaceholder}
+                    placeholder={recommendCurrent[current.id]?uiSettings.reviewRecommendationPlaceholder:"填写通过批注（选填）"}
                   />
                 </label>
                 {canRecommend && (
@@ -3359,21 +3365,21 @@ function ReviewCenter({
                 )}
                 <div>
                   <button
-                    disabled={busy}
+                    disabled={busy || rejectOpen}
                     className="remove-button"
                     onClick={() => void removeCurrent()}
                   >
                     移出队列
                   </button>
                   <button
-                    disabled={busy}
+                    disabled={busy || rejectOpen}
                     className="reject-button"
-                    onClick={() => void markDecision("驳回")}
+                    onClick={() => setRejectOpen(true)}
                   >
                     驳回
                   </button>
                   <button
-                    disabled={busy}
+                    disabled={busy || rejectOpen}
                     className="approve-button"
                     onClick={() => void markDecision("通过")}
                   >
@@ -3390,6 +3396,7 @@ function ReviewCenter({
           </section>
         )}
       </div>
+      {rejectOpen && current && <ReviewRejectDialog title={current.title} busy={busy} onClose={()=>setRejectOpen(false)} onConfirm={reason=>markDecision("驳回",reason)}/>}
       {confirmOpen && (
         <div className="modal-backdrop">
           <div

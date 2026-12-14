@@ -42,6 +42,17 @@ export function changeCross(db:DatabaseSync,input:CrossChangeInput){return atomi
 // Caller owns a synchronous transaction; used for atomic offline save plus submit.
 export function changeCrossInTransaction(db:DatabaseSync,input:CrossChangeInput){
  const row=crossRow(db,input.id,input.project);if(!row)throw Error('资料不存在');if(row.revision!==input.revision)throw Error('资料已更新，请刷新后重试');const body=input.body??{},action=input.action;if(['save','submit','withdraw','revise'].includes(action)&&row.kind==='package'&&row.main_id)assertCrossEditable(db,row,input.actor);if(row.lifecycle&&row.lifecycle!=='active')throw Error('请先恢复资料再操作');
+ if(action==='rename'){
+  if(!input.canEdit)throw Error('没有修改名称的权限');
+  if(row.kind==='clue'||row.status==='pending')throw Error('当前资料不能在此修改名称');
+  assertCrossEditable(db,row);
+  const title=typeof body.title==='string'?body.title.trim():'';
+  if(!title||title.length>160)throw Error('请填写160字以内的名称');
+  if(title===row.title)return row;
+  db.prepare('UPDATE cross_records SET title=?,revision=revision+1,updated_at=CURRENT_TIMESTAMP WHERE id=?').run(title,row.id);
+  crossEvent(db,row,input.actor,'rename',{before:{title:row.title},after:{title}});
+  return crossRow(db,row.id,row.project_id)!;
+ }
  if(action==='sample'){if(!input.canEdit)throw Error('没有修改权限');if(row.kind!=='package'||row.package_type!=='main')throw Error('请在所属主图产品上设置打样状态');if(typeof body.sampled!=='boolean')throw Error('打样状态无效');const next=body.sampled?1:0;if(next===(row.is_sampled??0))return row;db.prepare('UPDATE cross_records SET is_sampled=?,revision=revision+1,updated_at=CURRENT_TIMESTAMP WHERE id=?').run(next,row.id);crossEvent(db,row,input.actor,'sample',{before:Boolean(row.is_sampled),after:body.sampled});return crossRow(db,row.id,row.project_id)!;}
  if(action==='revise'){if(!taskWorkspaceEnabled(db,row.project_id)||row.kind!=='package'||row.status!=='approved'||!input.canEdit)throw Error('当前资料不允许创建修订，请使用复制新建');db.prepare("UPDATE cross_records SET status='draft',revision=revision+1,updated_at=CURRENT_TIMESTAMP WHERE id=?").run(row.id);crossEvent(db,row,input.actor,'revise');return crossRow(db,row.id,row.project_id)!;}
  if(['approve','reject','review_note'].includes(action)){if(!input.canReview)throw Error('没有审核权限');if(row.status!=='pending')throw Error('资料已不在待审核状态');if(isDocument(db,row)&&(db.prepare('SELECT * FROM cross_files WHERE record_id=? AND active=1').all(row.id) as CrossFile[]).some(file=>!fileVisible(db,file,{id:input.actor})))throw Error('没有此资料的查看范围，不能审核');}
