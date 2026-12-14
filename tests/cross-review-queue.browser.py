@@ -43,9 +43,44 @@ with sync_playwright() as p:
  assert denied.status==403,denied.text()
  checks+=6
  q.get_by_role('button',name='审核通过',exact=True).click();expect(q).to_contain_text('本条已审核通过');expect(q.get_by_role('button',name='审核通过',exact=True)).to_be_disabled();assert detail(order[0])['row']['status']=='approved';checks+=3
- q.get_by_role('button',name='下一个',exact=True).click();expect(q.locator('.review-queue-subject h3')).to_contain_text('甲');expect(q.get_by_role('button',name='下一个',exact=True)).to_be_disabled();q.get_by_role('button',name='退回修改',exact=True).click();expect(q.get_by_role('alert')).to_contain_text('请填写');expect(q.get_by_role('textbox',name='退回原因')).to_be_focused();checks+=4
- q.get_by_role('textbox',name='退回原因').fill('第二张图片需要修改');q.get_by_role('button',name='上一个',exact=True).click();confirm=page.get_by_role('dialog',name='请确认操作',exact=True);expect(confirm).to_be_visible();confirm.get_by_role('button',name='取消',exact=True).click();expect(q.get_by_role('textbox',name='退回原因')).to_have_value('第二张图片需要修改');checks+=2
- q.get_by_role('button',name='退回修改',exact=True).click();expect(q).to_contain_text('本条已退回修改');assert detail(order[1])['row']['status']=='rejected';q.get_by_role('button',name='上一个',exact=True).click();expect(q.get_by_role('button',name='审核通过',exact=True)).to_be_disabled();q.get_by_role('button',name='退出',exact=True).click();expect(q).to_have_count(0);checks+=3
+ tabs=q.get_by_role('tablist',name='审核资料')
+ expect(tabs.get_by_role('tab',selected=True)).to_contain_text('乙')
+ expect(tabs.get_by_role('tab',selected=True).locator('small.approved')).to_have_text('通过')
+ expect(tabs.get_by_role('tab',selected=False).locator('small')).to_have_count(0)
+ q.get_by_role('button',name='下一个',exact=True).click()
+ expect(q.locator('.review-queue-subject h3')).to_contain_text('甲')
+ expect(q.get_by_role('button',name='下一个',exact=True)).to_be_disabled()
+ expect(q.get_by_role('textbox',name='退回原因')).to_have_count(0)
+ page.set_viewport_size({'width':390,'height':600})
+ q.get_by_role('button',name='退回修改',exact=True).click()
+ reject=page.get_by_role('dialog',name='确认退回修改',exact=True)
+ reason=reject.get_by_role('textbox',name='退回原因')
+ submit=reject.get_by_role('button',name='确定退回',exact=True)
+ expect(reason).to_be_focused()
+ expect(q.get_by_role('button',name='审核通过',exact=True)).to_be_disabled()
+ expect(q.get_by_role('button',name='上一个',exact=True)).to_be_disabled()
+ box=reject.bounding_box(); assert abs(box['y']+box['height']/2-300)<24
+ for control in [reason,submit,reject.get_by_role('button',name='取消',exact=True)]:
+  bounds=control.bounding_box();assert 0<=bounds['y'] and bounds['y']+bounds['height']<=600
+ submit.click();expect(reject.get_by_role('alert')).to_contain_text('请填写')
+ reason.fill('第二张图片需要修改')
+ reject.get_by_role('button',name='取消',exact=True).click()
+ expect(reject).to_have_count(0)
+ assert detail(order[1])['row']['status']=='pending'
+ q.get_by_role('button',name='退回修改',exact=True).click()
+ expect(reason).to_have_value('')
+ reason.fill('第二张图片需要修改');submit.click()
+ expect(q).to_contain_text('本条已退回修改')
+ assert detail(order[1])['row']['status']=='rejected'
+ expect(tabs.get_by_role('tab',selected=True).locator('small.rejected')).to_have_text('不通过')
+ tabs.get_by_role('tab',selected=False).click()
+ expect(q.locator('.review-queue-subject h3')).to_contain_text('乙')
+ expect(q.get_by_role('button',name='审核通过',exact=True)).to_be_disabled()
+ expect(tabs.get_by_role('tab',selected=False).locator('small.rejected')).to_have_text('不通过')
+ q.get_by_role('button',name='退出',exact=True).click()
+ expect(q).to_have_count(0)
+ page.set_viewport_size({'width':1450,'height':950})
+ checks+=18
  # Product pending list includes child packages, reviewed through the same queue.
  nav.get_by_role('button',name='产品管理').click();page.get_by_role('tab',name='待审核',exact=True).click()
  for id in docs:page.locator('tr[data-record-id="'+str(id)+'"]').get_by_role('checkbox').check()
