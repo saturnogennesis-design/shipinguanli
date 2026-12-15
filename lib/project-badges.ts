@@ -14,16 +14,19 @@ export function updateToken(db:DatabaseSync,kind:string,id:number,user:number){
 }
 export function markProjectRead(db:DatabaseSync,user:AuthUser,kind:string,id:number){if(!user.projectId)return;db.prepare('INSERT INTO project_update_reads(user_id,project_id,kind,record_id,token) VALUES(?,?,?,?,?) ON CONFLICT(user_id,project_id,kind,record_id) DO UPDATE SET token=excluded.token').run(user.id,user.projectId,kind,id,updateToken(db,kind,id,user.id));}
 export function projectBadge(db:DatabaseSync,user:AuthUser,project:number,type:string){
- const unread=new Set<string>(),pending=new Set<string>();const modules:Record<string,{pending:Set<string>;updates:Set<string>}>={};const can=(k:string)=>projectPermission(user,k,project);
+ const unread=new Set<string>(),pending=new Set<string>();const modules:Record<string,{pending:Set<string>;updates:Set<string>}>={};const permissions=new Map<string,boolean>();const can=(k:string)=>{if(!permissions.has(k))permissions.set(k,projectPermission(user,k,project));return permissions.get(k)!;};
  const seen=(kind:string,id:number)=>String(db.prepare('SELECT token FROM project_update_reads WHERE user_id=? AND project_id=? AND kind=? AND record_id=?').get(user.id,project,kind,id)?.token??'');
  if(type==='cross_border'&&can('cross.view')){
- const scoped=taskWorkspaceEnabled(db,project);if(scoped){syncCrossTasks(db,project);for(const t of db.prepare('SELECT * FROM cross_tasks WHERE project_id=?').all(project) as CrossTask[]){if(t.assignee_id!==user.id||!taskVisible(db,t,user)||['blocked','superseded','cancelled','archived'].includes(t.status))continue;const key=t.stage==='mother'?'母版库':'产品管理',bucket=modules[key]??(modules[key]={pending:new Set(),updates:new Set()}),entry=t.result_id?'c'+t.result_id:'t'+t.id;if((t.assignee_id===user.id&&['todo','making','rejected'].includes(t.status)&&(can('cross.create')||can('cross.edit')))||t.status==='pending'&&can('cross.review')){pending.add(entry);bucket.pending.add(entry);}if(t.assignee_id===user.id&&Number(db.prepare('SELECT revision FROM cross_task_reads WHERE task_id=? AND user_id=?').get(t.id,user.id)?.revision??0)<t.revision){unread.add(entry);bucket.updates.add(entry);}}}
+ const scoped=taskWorkspaceEnabled(db,project);if(scoped){syncCrossTasks(db,project);for(const t of db.prepare('SELECT * FROM cross_tasks WHERE project_id=? AND assignee_id=?').all(project,user.id) as CrossTask[]){if(t.assignee_id!==user.id||!taskVisible(db,t,user)||['blocked','superseded','cancelled','archived'].includes(t.status))continue;const key=t.stage==='mother'?'母版库':'产品管理',bucket=modules[key]??(modules[key]={pending:new Set(),updates:new Set()}),entry=t.result_id?'c'+t.result_id:'t'+t.id;if((t.assignee_id===user.id&&['todo','making','rejected'].includes(t.status)&&(can('cross.create')||can('cross.edit')))||t.status==='pending'&&can('cross.review')){pending.add(entry);bucket.pending.add(entry);}if(t.assignee_id===user.id&&Number(db.prepare('SELECT revision FROM cross_task_reads WHERE task_id=? AND user_id=?').get(t.id,user.id)?.revision??0)<t.revision){unread.add(entry);bucket.updates.add(entry);}}}
  const rows=db.prepare("SELECT * FROM cross_records WHERE project_id=? AND lifecycle='active'").all(project) as CrossRecord[];
  for(const r of rows){if(!recordVisible(db,r,user))continue;
-  const work=crossWork(db,r,user.id,{canCreate:can('cross.create'),canEdit:can('cross.edit'),canReview:can('cross.review'),canPublish:can('cross.publish')});if(work.actionable&&(!scoped||work.workState==='publish'))pending.add('c'+r.id);
+  if(!scoped||r.kind==='package'&&r.package_type==='main'&&r.status==='approved'&&can('cross.publish')){
+   const work=crossWork(db,r,user.id,{canCreate:can('cross.create'),canEdit:can('cross.edit'),canReview:can('cross.review'),canPublish:can('cross.publish')});
+   if(work.actionable&&(!scoped||work.workState==='publish'))pending.add('c'+r.id);
+  }
   if(can('cross.review')&&r.status==='pending'&&(db.prepare('SELECT * FROM cross_files WHERE record_id=? AND active=1').all(r.id) as CrossFile[]).every(f=>fileVisible(db,f,user)))pending.add('c'+r.id);
   if(unreadCrossNotes(db,user,project,r.id)>0)unread.add('c'+r.id);
-  const token=updateToken(db,'cross',r.id,user.id);if(responsible(r)===user.id&&token!=='0'&&token!==seen('cross',r.id))unread.add('c'+r.id);
+  if(responsible(r)===user.id){const token=updateToken(db,'cross',r.id,user.id);if(token!=='0'&&token!==seen('cross',r.id))unread.add('c'+r.id);}
  const key=r.kind==='clue'?'线索库':r.kind==='mother'?'母版库':'产品管理';const bucket=modules[key]??(modules[key]={pending:new Set(),updates:new Set()});if(pending.has('c'+r.id))bucket.pending.add('c'+r.id);if(unread.has('c'+r.id))bucket.updates.add('c'+r.id);
  }
  }else if(type==='short_video'){

@@ -6,7 +6,16 @@ import {crossLeader,prioritizeCross} from './cross-assignment';
 export type CrossTask={id:number;project_id:number;stage:'mother'|'product'|'child';source_id:number;result_id:number|null;package_type:string;assignee_id:number|null;priority:number;status:string;manual_owner:number;task_key:string;revision:number};
 export function syncCrossTasks(db:DatabaseSync,project:number){if(!taskWorkspaceEnabled(db,project))return;atomicWrite(db,()=>{
  const rows=db.prepare('SELECT * FROM cross_records WHERE project_id=? ORDER BY id').all(project) as CrossRecord[];
- function ensure(stage:'mother'|'product',source:CrossRecord){const children=rows.filter(r=>r.parent_id===source.id&&r.kind===(stage==='mother'?'mother':'package')&&(stage==='mother'||r.package_type==='main'));const results=children.length?children:[null];for(let i=0;i<results.length;i++){const result=results[i],key=i===0?`auto:${stage}:${source.id}`:`history:${result!.id}`;if(result&&db.prepare('SELECT id FROM cross_tasks WHERE result_id=?').get(result.id))continue;db.prepare('INSERT INTO cross_tasks(project_id,stage,source_id,result_id,assignee_id,priority,task_key) VALUES(?,?,?,?,?,?,?) ON CONFLICT(task_key) DO NOTHING').run(project,stage,source.id,result?.id??null,stage==='mother'?source.assignee_id??null:source.maker_id,Math.max(source.urgency??0,result?.urgency??0),key);}}
+ const byId=new Map(rows.map(row=>[row.id,row]));
+ const childrenByParent=new Map<number,CrossRecord[]>();
+ for(const row of rows){
+  if(!row.parent_id||!(row.kind==='mother'||row.kind==='package'&&row.package_type==='main'))continue;
+  const siblings=childrenByParent.get(row.parent_id)??[];
+  siblings.push(row);childrenByParent.set(row.parent_id,siblings);
+ }
+ const childrenFor=(stage:'mother'|'product',source:number)=>(childrenByParent.get(source)??[]).filter(row=>row.kind===(stage==='mother'?'mother':'package'));
+ const taskForResult=db.prepare('SELECT id FROM cross_tasks WHERE result_id=?');
+ function ensure(stage:'mother'|'product',source:CrossRecord){const children=childrenFor(stage,source.id);const results=children.length?children:[null];for(let i=0;i<results.length;i++){const result=results[i],key=i===0?`auto:${stage}:${source.id}`:`history:${result!.id}`;if(result&&taskForResult.get(result.id))continue;db.prepare('INSERT INTO cross_tasks(project_id,stage,source_id,result_id,assignee_id,priority,task_key) VALUES(?,?,?,?,?,?,?) ON CONFLICT(task_key) DO NOTHING').run(project,stage,source.id,result?.id??null,stage==='mother'?source.assignee_id??null:source.maker_id,Math.max(source.urgency??0,result?.urgency??0),key);}}
  for(const source of rows)if(crossSourceAvailable(db,source)&&source.status==='approved'&&['clue','mother'].includes(source.kind))ensure(source.kind==='clue'?'mother':'product',source);
  for(const result of rows.filter(r=>r.kind==='mother'&&!r.parent_id)){db.prepare("INSERT INTO cross_tasks(project_id,stage,source_id,result_id,assignee_id,priority,task_key) VALUES(?,'mother',?,?,?,?,?) ON CONFLICT DO NOTHING").run(project,result.id,result.id,result.maker_id,result.urgency??0,`history:${result.id}`);}
  // Link historical uploads to a matching explicit assignment before creating a history slot.
@@ -21,12 +30,12 @@ export function syncCrossTasks(db:DatabaseSync,project:number){if(!taskWorkspace
   const other=db.prepare("SELECT t.id FROM cross_tasks t LEFT JOIN cross_records r ON r.id=t.result_id WHERE t.project_id=? AND t.source_id=? AND t.stage='child' AND t.package_type=? AND t.id<>? AND t.status NOT IN ('cancelled','superseded') AND (t.result_id IS NOT NULL AND r.status<>'approved' OR t.result_id IS NULL AND t.id<?) LIMIT 1").get(project,t.source_id,t.package_type,t.id,t.id);
   if(other)db.prepare("UPDATE cross_tasks SET status='superseded',revision=revision+1 WHERE id=?").run(t.id);
  }
- for(const task of db.prepare('SELECT * FROM cross_tasks WHERE project_id=?').all(project) as CrossTask[]){if(task.status==='cancelled'||task.stage==='child'&&task.status==='superseded')continue;const source=crossRow(db,task.source_id,project);if(!source)continue;let result=task.result_id?crossRow(db,task.result_id,project):null;let superseded=Boolean(task.stage==='child'&&task.task_key.startsWith('history:')&&result?.status==='draft'&&result.version_number===0&&!db.prepare('SELECT 1 FROM cross_files WHERE record_id=? AND active=1').get(result.id)&&!db.prepare("SELECT 1 FROM cross_events WHERE record_id=? AND action='task_start'").get(result.id));
+ for(const task of db.prepare('SELECT * FROM cross_tasks WHERE project_id=?').all(project) as CrossTask[]){if(task.status==='cancelled'||task.stage==='child'&&task.status==='superseded')continue;const source=byId.get(task.source_id);if(!source)continue;let result=task.result_id?byId.get(task.result_id)??null:null;let superseded=Boolean(task.stage==='child'&&task.task_key.startsWith('history:')&&result?.status==='draft'&&result.version_number===0&&!db.prepare('SELECT 1 FROM cross_files WHERE record_id=? AND active=1').get(result.id)&&!db.prepare("SELECT 1 FROM cross_events WHERE record_id=? AND action='task_start'").get(result.id));
  if(!result&&task.stage!=='child'){
   const canonical=task.task_key===`auto:${task.stage}:${source.id}`;
-  const candidates=task.stage==='mother'&&source.kind==='mother'?[source]:rows.filter(r=>r.parent_id===source.id&&r.kind===(task.stage==='mother'?'mother':'package')&&(task.stage==='mother'||r.package_type==='main'));
+  const candidates=task.stage==='mother'&&source.kind==='mother'?[source]:childrenFor(task.stage,source.id);
   // A deleted result can leave an empty task. Never take a result owned by its surviving task.
-  const available=(r:CrossRecord)=>{const bound=db.prepare('SELECT id FROM cross_tasks WHERE result_id=?').get(r.id);return !bound||Number(bound.id)===task.id;};
+  const available=(r:CrossRecord)=>{const bound=taskForResult.get(r.id);return !bound||Number(bound.id)===task.id;};
   if(canonical||task.stage==='mother'&&source.kind==='mother'&&task.task_key===`history:${source.id}`)result=candidates.find(available)??null;
   superseded=!result&&(!canonical||candidates.length>0);
  }
