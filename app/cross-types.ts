@@ -9,7 +9,7 @@ export type StoredFile={id:number;record_id:number;file_name:string;mime_type:st
 export type Note={legacy_source?:string;id:number;body:string;authorName:string;created_at:string};
 export type Version={id:number;version_number:number;snapshot_json:string;submitterName:string;created_at:string};
 export type Timeline={sequence?:number;id:number;recordId:number;recordTitle:string;kind:Kind;actorName:string;created_at:string;action:string;version_number:number|null;eventType:string;legacy_source?:string;fileName?:string;body?:string;details_json?:string};
-export type Detail={related:Row[];row:Row;files:StoredFile[];notes:Note[];copiedNotes:Note[];versions:Version[];timeline:Timeline[];reference:{title:string;data:Record<string,string>;files:StoredFile[]}|null;referenceVersion:number|null;parent:Row|null;clue:Row|null;access:Access;currentUserId:number};
+export type Detail={mediaRecoveryEnabled?:boolean;related:Row[];row:Row;files:StoredFile[];notes:Note[];copiedNotes:Note[];versions:Version[];timeline:Timeline[];reference:{title:string;data:Record<string,string>;files:StoredFile[]}|null;referenceVersion:number|null;parent:Row|null;clue:Row|null;access:Access;currentUserId:number};
 export type Notify=(s:string,t?:'success'|'error')=>void;
 export const names={clue:'线索',mother:'母版',package:'产品包'};
 export const states:Record<string,string>={draft:'草稿',pending:'待审核',approved:'已通过',rejected:'已退回'};

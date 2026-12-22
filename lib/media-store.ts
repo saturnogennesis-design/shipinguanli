@@ -1,8 +1,8 @@
-import { createHash } from "node:crypto";
-import { createReadStream, createWriteStream } from "node:fs";
+import { createHash, randomUUID } from "node:crypto";
+import { createReadStream, createWriteStream, linkSync } from "node:fs";
 import { mkdir, readFile, rename, rm, stat, writeFile } from "node:fs/promises";
 import { dirname, relative, resolve, sep } from "node:path";
-import { Readable } from "node:stream";
+import { Readable, Transform } from "node:stream";
 import { pipeline } from "node:stream/promises";
 
 type PutOptions = {
@@ -91,6 +91,38 @@ class LocalMediaStore {
     } catch (error) {
       await rm(temporary, { force: true }).catch(() => undefined);
       throw error;
+    }
+  }
+
+  async restoreMissing(key: string, body: ReadableStream, expected: { size: number; checksum?: string }, beforeRestore: () => void) {
+    const target = safePath(key);
+    const temporary = `${target}.restoring-${randomUUID()}`;
+    await mkdir(dirname(target), { recursive: true });
+    let received = 0;
+    const hash = createHash("sha256");
+    const validate = new Transform({
+      transform(chunk: Buffer, _encoding, callback) {
+        received += chunk.length;
+        if (received > expected.size) return callback(new Error("文件大小与原附件不一致"));
+        hash.update(chunk);
+        callback(null, chunk);
+      },
+    });
+    try {
+      await pipeline(Readable.fromWeb(body as never), validate, createWriteStream(temporary, { flags: "wx" }));
+      if (received !== expected.size) throw new Error("文件大小与原附件不一致");
+      if (expected.checksum && hash.digest("hex") !== expected.checksum.toLowerCase()) {
+        throw new Error("文件校验值与原附件不一致，请选择原件副本");
+      }
+      beforeRestore();
+      try {
+        linkSync(temporary, target);
+      } catch (error) {
+        if ((error as NodeJS.ErrnoException).code === "EEXIST") throw new Error("原附件已存在");
+        throw error;
+      }
+    } finally {
+      await rm(temporary, { force: true }).catch(() => undefined);
     }
   }
 

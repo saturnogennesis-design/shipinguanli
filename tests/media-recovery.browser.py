@@ -1,0 +1,80 @@
+"""Temporary-host acceptance for the recovery toggle, permissions and original attachment restore."""
+import base64
+import json
+import os
+import sqlite3
+from pathlib import Path
+
+from playwright.sync_api import expect, sync_playwright
+
+base = os.environ["ORBIT_E2E_BASE_URL"]
+db_path = Path(os.environ["ORBIT_DB_PATH"])
+media = Path(os.environ["ORBIT_MEDIA_DIR"])
+assert base.startswith("http://127.0.0.1:") and db_path.is_relative_to("/tmp") and media.is_relative_to("/tmp")
+s = json.loads(Path(os.environ["ORBIT_QA_STATE_FILE"]).read_text())
+payload = base64.b64decode("iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAO+aWQAAAABJRU5ErkJggg==")
+asset_key = "recovery-qa/original.png"
+with sqlite3.connect(db_path) as db:
+    record = db.execute(
+        "INSERT INTO cross_records(project_id,kind,title,creator_id,maker_id,status,version_number) VALUES(?,'mother','员工补传验收',?,?,'approved',1) RETURNING id",
+        (s["project"], s["worker"], s["worker"]),
+    ).fetchone()[0]
+    def seed_file(record_id, key, uploader):
+        return db.execute(
+            "INSERT INTO cross_files(record_id,storage_path,file_name,mime_type,file_size,uploader_id) VALUES(?,?,'original.png','image/png',?,?) RETURNING id",
+            (record_id, key, len(payload), uploader),
+        ).fetchone()[0]
+    file_id = seed_file(record, asset_key, s["worker"])
+    private_record = db.execute(
+        "INSERT INTO cross_records(project_id,kind,title,creator_id,maker_id,status) VALUES(?,'mother','不可见资料',?,?,'approved') RETURNING id",
+        (s["project"], s["admin"], s["admin"]),
+    ).fetchone()[0]
+    private_file = seed_file(private_record, "recovery-qa/private.png", s["admin"])
+    before = db.execute("SELECT status,revision,version_number FROM cross_records WHERE id=?", (record,)).fetchone()
+
+endpoint = "/api/admin/media-recovery"
+with sync_playwright() as p:
+    browser = p.chromium.launch(executable_path="/usr/bin/chromium", args=["--no-sandbox"])
+    ctx = browser.new_context(base_url=base)
+    name, token = s["cookies"]["worker"].split("=", 1)
+    ctx.add_cookies([{"name": name, "value": token, "url": base}])
+    worker = ctx.request
+    admin = p.request.new_context(base_url=base, extra_http_headers={"cookie": s["cookies"]["admin"]})
+    assert worker.get(endpoint).json()["enabled"] is False
+    assert worker.patch(endpoint, data={"enabled": True}).status == 403
+    assert worker.put(endpoint + f"?id={file_id}", data=payload).status == 403
+    assert admin.patch(endpoint, data={"enabled": True}).ok
+    for kind in admin.get(endpoint).json()["kinds"]:
+        result = admin.get(endpoint + "?kind=" + kind["key"])
+        assert result.ok, (kind, result.text())
+    assert worker.get(endpoint + f"?record={private_record}").json()["rows"] == []
+    assert worker.put(endpoint + f"?id={private_file}", data=payload).status == 404
+    wrong_size = worker.put(endpoint + f"?id={file_id}", data=payload[:-1])
+    assert wrong_size.status == 409 and not (media / asset_key).exists()
+
+    page = ctx.new_page()
+    page.goto("/")
+    page.get_by_role("button", name="临时附件补传", exact=True).click()
+    page.get_by_role("textbox", name="搜索").fill("员工补传验收")
+    page.get_by_role("button", name="搜索", exact=True).click()
+    page.get_by_label("补传 original.png", exact=True).set_input_files(
+        {"name": "employee-copy.png", "mimeType": "image/png", "buffer": payload}
+    )
+    page.get_by_role("dialog", name="操作确认", exact=True).get_by_role("button", name="确认继续").click()
+    expect(page.get_by_role("status")).to_contain_text("已补回")
+    assert (media / asset_key).read_bytes() == payload
+    assert worker.put(endpoint + f"?id={file_id}", data=payload).status == 409
+
+    served = worker.get(f"/api/cross-records/files/{file_id}?projectId={s['project']}")
+    assert served.status == 200 and served.body() == payload
+    assert admin.patch(endpoint, data={"enabled": False}).ok
+    assert worker.put(endpoint + f"?id={file_id}", data=payload).status == 403
+    page.reload()
+    expect(page.get_by_role("button", name="临时附件补传", exact=True)).to_have_count(0)
+    browser.close()
+
+with sqlite3.connect(db_path) as db:
+    assert db.execute("SELECT status,revision,version_number FROM cross_records WHERE id=?", (record,)).fetchone() == before
+    restored = db.execute("SELECT user_id FROM audit_logs WHERE action='media.restore_missing' AND object_id=?", (f"cross:{file_id}",)).fetchone()
+    assert restored == (s["worker"],)
+print("PASS: default closed, admin toggle, employee restore, hidden record protection, size mismatch, no overwrite, original preview, unchanged status and revision")
