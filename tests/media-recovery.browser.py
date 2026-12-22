@@ -67,14 +67,43 @@ with sync_playwright() as p:
 
     served = worker.get(f"/api/cross-records/files/{file_id}?projectId={s['project']}")
     assert served.status == 200 and served.body() == payload
+    with sqlite3.connect(db_path) as db:
+        assert db.execute("SELECT status,revision,version_number FROM cross_records WHERE id=?", (record,)).fetchone() == before
+
+    page.locator(f"#project-tab-{s['project']}").click()
+    page.get_by_role("dialog", name="操作确认", exact=True).get_by_role("button", name="确认继续").click()
+    page.get_by_role("navigation", name="项目二级导航").get_by_role("button", name="母版库").click()
+    page.get_by_role("tab", name="已通过").click()
+    page.locator(f'tr[data-record-id="{record}"]').get_by_text("员工补传验收", exact=True).click()
+    page.get_by_role("button", name="修改文件", exact=True).click()
+    files = page.get_by_role("dialog", name="修改文件", exact=True)
+    files.get_by_label("替换文件 original.png", exact=True).set_input_files(
+        {"name": "replacement.png", "mimeType": "image/png", "buffer": payload}
+    )
+    page.get_by_role("dialog", name="操作确认", exact=True).get_by_role("button", name="确认继续").click()
+    expect(files.get_by_text("replacement.png", exact=True)).to_be_visible()
+    files.get_by_role("button", name="改名", exact=True).click()
+    files.get_by_role("textbox", name="新文件名", exact=True).fill("renamed.png")
+    files.get_by_role("button", name="保存名称", exact=True).click()
+    expect(files.get_by_text("renamed.png", exact=True)).to_be_visible()
+    expect(files.get_by_label("上传新附件", exact=True)).to_be_enabled()
+    files.get_by_label("上传新附件", exact=True).set_input_files({"name":"extra.png","mimeType":"image/png","buffer":payload})
+    expect(files.get_by_text("extra.png", exact=True)).to_be_visible()
+    files.get_by_role("row").filter(has_text="extra.png").get_by_role("button", name="删除", exact=True).click()
+    page.get_by_role("dialog", name="请确认操作", exact=True).get_by_role("button", name="确认继续").click()
+    expect(files.get_by_text("extra.png", exact=True)).to_have_count(0)
+    assert (media / asset_key).read_bytes() == payload
     assert admin.patch(endpoint, data={"enabled": False}).ok
+    blocked=worker.post(f"/api/cross-records/{record}/recovery-files?projectId={s['project']}&action=remove&revision={before[1]+4}&fileId={file_id}")
+    assert blocked.status==403
+
     assert worker.put(endpoint + f"?id={file_id}", data=payload).status == 403
     page.reload()
     expect(page.get_by_role("button", name="临时附件补传", exact=True)).to_have_count(0)
     browser.close()
 
 with sqlite3.connect(db_path) as db:
-    assert db.execute("SELECT status,revision,version_number FROM cross_records WHERE id=?", (record,)).fetchone() == before
+    assert db.execute("SELECT status,revision,version_number FROM cross_records WHERE id=?", (record,)).fetchone() == (before[0],before[1]+4,before[2])
     restored = db.execute("SELECT user_id FROM audit_logs WHERE action='media.restore_missing' AND object_id=?", (f"cross:{file_id}",)).fetchone()
     assert restored == (s["worker"],)
-print("PASS: default closed, admin toggle, employee restore, hidden record protection, size mismatch, no overwrite, original preview, unchanged status and revision")
+print("PASS: default closed, admin toggle, employee restore, hidden record protection, size mismatch, no overwrite, original preview, direct record replacement/rename/add/delete, unchanged approval and version")
