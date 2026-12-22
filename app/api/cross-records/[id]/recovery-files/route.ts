@@ -32,11 +32,72 @@ export async function GET(request:Request,context:Context){
  return Response.json({revision:row.revision,media,files:files.map(file=>({id:file.id,name:file.file_name,size:file.file_size,missing:missing.has(storageKey(file.storage_path))}))});
 }
 
+const maxImageBytes=20*1024*1024;
+const maxBatchBytes=200*1024*1024;
+const imageTypes:Record<string,string>={jpg:'image/jpeg',jpeg:'image/jpeg',png:'image/png',webp:'image/webp'};
+
+async function replaceImageSet(request:Request,auth:Exclude<Awaited<ReturnType<typeof scope>>,Response>,revision:number){
+ const {db,user,row,media,visibleRecord}=auth;
+ if(media!=='image')return Response.json({error:'只有图片资料可以整组替换'},{status:400});
+ if(revision!==row.revision)return Response.json({error:'资料已更新，请重新打开后再试'},{status:409});
+ const store=getMediaStore(),staged:string[]=[];
+ try{
+  const bodyLimit=maxBatchBytes+1024*1024;
+  if(!request.body||Number(request.headers.get('content-length'))>bodyLimit)throw Error('整组图片总大小不能超过 200 MB');
+  let received=0;
+  const bounded=request.body.pipeThrough(new TransformStream<Uint8Array,Uint8Array>({
+   transform(chunk,controller){
+    received+=chunk.length;
+    if(received>bodyLimit)throw Error('整组图片总大小不能超过 200 MB');
+    controller.enqueue(chunk);
+   },
+  }));
+  const form=await new Response(bounded,{headers:request.headers}).formData();
+  const files=form.getAll('files');
+  if(files.length<1||files.length>50)throw Error('请选择 1 到 50 张图片');
+  if(files.reduce((total,entry)=>total+(entry instanceof File?entry.size:0),0)>maxBatchBytes)throw Error('整组图片总大小不能超过 200 MB');
+  const images:{file:File;name:string;mime:string}[]=[];
+  for(const file of files){
+   if(!(file instanceof File)||file.size<1||file.size>maxImageBytes)throw Error('单张图片大小须在 20 MB 以内');
+   const name=reportAttachmentName(file.name);
+   const extension=name.split('.').pop()?.toLowerCase()??'';
+   const mime=Object.hasOwn(imageTypes,extension)?imageTypes[extension]:'';
+   const head=new Uint8Array(await file.slice(0,16).arrayBuffer());
+   if(!mime||!matchesReportSignature(extension==='jpeg'?'jpg':extension,head))throw Error('图片格式无效：'+name);
+   images.push({file,name,mime});
+  }
+  for(const image of images){
+   const key=`cross/${row.project_id}/${row.id}/${randomUUID()}`;
+   staged.push(key);
+   await store.put(key,image.file.stream(),{httpMetadata:{contentType:image.mime}});
+  }
+  const next=atomicWrite(db,()=>{
+   if(!mediaRecoveryEnabled(db))throw Error('临时补传已关闭');
+   const current=visibleRecord();
+   if(!current||current.revision!==revision)throw Error('资料已更新或权限已变化，请重新打开');
+   const previous=db.prepare('SELECT * FROM cross_files WHERE record_id=? AND active=1 ORDER BY position,id').all(row.id) as CrossFile[];
+   if(previous.some(file=>!fileVisible(db,file,user)))throw Error('当前图片组包含无权访问的附件');
+   const insert=db.prepare('INSERT INTO cross_files(record_id,storage_path,file_name,mime_type,file_size,uploader_id,position) VALUES(?,?,?,?,?,?,?) RETURNING id');
+   const fileIds=images.map((image,position)=>Number(insert.get(row.id,staged[position],image.name,image.mime,image.file.size,user.id,position)!.id));
+   const deactivate=db.prepare('UPDATE cross_files SET active=0 WHERE id=?');
+   for(const file of previous)deactivate.run(file.id);
+   db.prepare('UPDATE cross_records SET revision=revision+1,cover_file_id=?,updated_at=CURRENT_TIMESTAMP WHERE id=?').run(fileIds[0],row.id);
+   crossEvent(db,current,user.id,'recovery_file_change',{operation:'replace_group',previousFileIds:previous.map(file=>file.id),fileIds});
+   return revision+1;
+  });
+  return Response.json({revision:next});
+ }catch(error){
+  await Promise.all(staged.map(key=>store.delete(key).catch(()=>undefined)));
+  return Response.json({error:(error as Error).message},{status:409});
+ }
+}
+
 export async function POST(request:Request,context:Context){
  const auth=await scope(request,context);if(auth instanceof Response)return auth;
  const {db,user,row,media,visibleRecord}=auth;
  const query=new URL(request.url).searchParams;
  const operation=query.get('action'),revision=Number(query.get('revision')),fileId=Number(query.get('fileId'));
+ if(operation==='replace_group'&&Number.isSafeInteger(revision))return replaceImageSet(request,auth,revision);
  if(!['add','replace','remove','rename'].includes(operation??'')||!Number.isSafeInteger(revision)||operation!=='add'&&(!Number.isSafeInteger(fileId)||fileId<1)){
   return Response.json({error:'附件操作无效'},{status:400});
  }
@@ -58,7 +119,6 @@ export async function POST(request:Request,context:Context){
    const declared=Number(query.get('size'));
    const extension=name.split('.').pop()?.toLowerCase()??'';
    const doc=media==='document'?reportFileType(name,'RPT-DAILY'):null;
-   const imageTypes:Record<string,string>={jpg:'image/jpeg',jpeg:'image/jpeg',png:'image/png',webp:'image/webp'};
    const videoTypes:Record<string,string>={mp4:'video/mp4',webm:'video/webm'};
    mime=media==='image'?imageTypes[extension]??'':media==='video'?videoTypes[extension]??'':doc?.mimeType??'';
    if(!request.body||!mime||!Number.isSafeInteger(declared)||declared<1||declared>limit)throw Error('文件格式或大小不符合当前资料类型');
