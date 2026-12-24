@@ -1,6 +1,8 @@
 """Temporary-host acceptance for the recovery toggle, permissions and original attachment restore."""
 import base64
 import json
+import io
+import zipfile
 import os
 import sqlite3
 from pathlib import Path
@@ -117,7 +119,43 @@ with sync_playwright() as p:
         assert [r[1] for r in current_files] == [f"batch-{i}.png" for i in range(10)]
         assert db.execute("SELECT cover_file_id FROM cross_records WHERE id=?", (record,)).fetchone()[0] == current_files[0][0]
         assert db.execute("SELECT active FROM cross_files WHERE id=?", (file_id,)).fetchone() == (0,)
+    # The approved ring package was recovered after its original disk failed.
+    with sqlite3.connect(db_path) as db:
+        original = seed_file(s["main"], "recovery-qa/missing-ring.png", s["admin"])
+        document = seed_file(s["child"], "recovery-qa/ring.pdf", s["admin"])
+        db.execute("UPDATE cross_files SET file_name='ring.pdf',mime_type='application/pdf' WHERE id=?", (document,))
+        db.execute("UPDATE cross_records SET status='approved',version_number=1 WHERE id=?", (s["child"],))
+        original_snapshot = json.dumps({"files":[{"id":original}],"data":{"productTitle":"Ring"}})
+        for detail_id,snapshot in [(s["main"],original_snapshot),(s["child"],json.dumps({"files":[{"id":document}],"data":{}}))]:
+            db.execute("INSERT INTO cross_versions(record_id,version_number,snapshot_json,submitter_id) VALUES(?,1,?,?)", (detail_id,snapshot,s["admin"]))
+        main_revision = db.execute("SELECT revision FROM cross_records WHERE id=?", (s["main"],)).fetchone()[0]
+    pdf = media / "recovery-qa/ring.pdf"
+    pdf.write_bytes(b"%PDF-1.4\nring document")
+    delivery = f"/api/cross-records/{s['main']}/delivery?projectId={s['project']}"
+    missing = admin.post(delivery,data={"group":True})
+    assert missing.status == 409 and "original.png" in missing.json()["error"],missing.text()
+    replace = admin.post(
+        f"/api/cross-records/{s['main']}/recovery-files?projectId={s['project']}&action=replace_group&revision={main_revision}",
+        multipart={"files":{"name":"ring-recovered.png","mimeType":"image/png","buffer":payload}},
+    )
+    assert replace.ok,replace.text()
+    pdf.unlink()
+    missing_doc = admin.post(delivery,data={"group":True})
+    assert missing_doc.status == 409 and "ring.pdf" in missing_doc.json()["error"],missing_doc.text()
+    pdf.write_bytes(b"%PDF-1.4\nring document")
     assert admin.patch(endpoint, data={"enabled": False}).ok
+    # Restored package remains downloadable after turning the recovery switch off.
+    prepared = admin.post(delivery,data={"group":True})
+    assert prepared.ok,prepared.text()
+    response = admin.get(prepared.json()["url"])
+    assert response.ok,response.text()
+    with zipfile.ZipFile(io.BytesIO(response.body())) as archive:
+        assert archive.testzip() is None
+        assert archive.read(f"{s['main']}-V1/01.png") == payload
+        assert archive.read(f"{s['child']}-V1/01.pdf") == pdf.read_bytes()
+    with sqlite3.connect(db_path) as db:
+        assert db.execute("SELECT snapshot_json FROM cross_versions WHERE record_id=? AND version_number=1",(s["main"],)).fetchone() == (original_snapshot,)
+
     blocked=worker.post(f"/api/cross-records/{record}/recovery-files?projectId={s['project']}&action=remove&revision={before[1]+5}&fileId={file_id}")
     assert blocked.status==403
 
@@ -130,4 +168,4 @@ with sqlite3.connect(db_path) as db:
     assert db.execute("SELECT status,revision,version_number FROM cross_records WHERE id=?", (record,)).fetchone() == (before[0],before[1]+5,before[2])
     restored = db.execute("SELECT user_id FROM audit_logs WHERE action='media.restore_missing' AND object_id=?", (f"cross:{file_id}",)).fetchone()
     assert restored == (s["worker"],)
-print("PASS: default closed, admin toggle, employee restore, hidden record protection, size mismatch, no overwrite, original preview, direct record replacement/rename/add/delete, atomic ten-image replacement, unchanged approval and version")
+print("PASS: default closed, admin toggle, employee restore, hidden record protection, size mismatch, no overwrite, original preview, direct record replacement/rename/add/delete, atomic ten-image replacement, recovered ring ZIP, unchanged approval and version")
